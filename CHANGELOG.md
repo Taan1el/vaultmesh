@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+## [1.2.0] - 2026-12-12
+
+### Added
+- Import vault can open a file with three recovery shares from one set instead of its passphrase. You choose a new passphrase for it in the same dialog; the file is saved re-wrapped for that passphrase, its encrypted contents and vault ID stay the same, and the same shares keep recovering it. Share errors name the line, and nothing is replaced until the shares open the file and you confirm.
+
 ## [1.1.1] - 2026-11-14
 
 ### Fixed
@@ -17,19 +24,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The app page is fetched from the network first with the cached copy as the offline fallback, new workers precache with cache reload requests, and a quiet "A new version is ready." notice with a Reload button appears when an update is waiting.
 - Downloaded files keep their object URL for 10 seconds instead of revoking it immediately.
 
-## [Unreleased]
+## [1.1.0] - 2026-10-31
 
 ### Added
-- Import vault can open a file with three recovery shares from one set instead of its passphrase. You choose a new passphrase for it in the same dialog; the file is saved re-wrapped for that passphrase, its encrypted contents and vault ID stay the same, and the same shares keep recovering it. Share errors name the line, and nothing is replaced until the shares open the file and you confirm.
 - A test that checks every sideways-scrolling table and the drawer value are labeled regions reachable with the keyboard.
 - Automated accessibility tests that run axe-core against the Status, Secrets, Keys, Leases and Audit sections and the open secret drawer, using the WCAG 2 A and AA rules. They found no violations, so no interface changes were needed. Color contrast is not covered because jsdom cannot compute colors.
+
+### Changed
+- Gave the dashboard its own look: a sage-stone page with a dark navigation rail on the left (Status, Secrets, Keys, Leases, Audit, each with a live count) and one section on screen at a time. Secrets are an indexed ledger with a key-version column, key versions show a meter of how many secrets use the active key, and leases and audit entries are tables with their hashes in monospace. Headings use Fraunces, body text Public Sans and hashes Source Code Pro, all self-hosted. Panels carry a heavy top rule instead of shadows, corners are nearly square, and every button, input and checkbox keeps the 44px minimum size.
 
 ### Fixed
 - The Secrets, Key usage, Leases and Audit ledger tables can now be focused and scrolled with the keyboard on narrow screens, with a visible focus outline.
 - The decrypted value in the secret drawer can now be focused and scrolled with the keyboard.
-
-### Changed
-- Gave the dashboard its own look: a sage-stone page with a dark navigation rail on the left (Status, Secrets, Keys, Leases, Audit, each with a live count) and one section on screen at a time. Secrets are an indexed ledger with a key-version column, key versions show a meter of how many secrets use the active key, and leases and audit entries are tables with their hashes in monospace. Headings use Fraunces, body text Public Sans and hashes Source Code Pro, all self-hosted. Panels carry a heavy top rule instead of shadows, corners are nearly square, and every button, input and checkbox keeps the 44px minimum size.
 
 ## [1.0.0] - 2026-09-15
 
