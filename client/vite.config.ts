@@ -18,7 +18,8 @@ export default defineConfig(({ mode }) => {
     plugins: [react(), ...(pages ? [localFirstBuild({ base: '/vaultmesh/', id: 'vaultmesh', name: 'VaultMesh', description: 'An encrypted local notebook for secrets.', themeColor: '#183d32' })] : [])],
     build: {
       outDir: pages ? 'dist-pages' : 'dist',
-      assetsInlineLimit: pages ? 0 : undefined,
+      // Fonts and images stay separate files so the server's CSP (font-src 'self') needs no data: allowance.
+      assetsInlineLimit: 0,
     },
     define: { 'import.meta.env.VITE_DEMO_MODE': JSON.stringify(pages ? 'true' : 'false') },
     server: {
