@@ -57,13 +57,22 @@ jobs:
         run: |
           docker run -d --name vaultmesh -p 127.0.0.1:4005:4005 vaultmesh:ci
           for i in $(seq 1 30); do
-            if curl -sf http://127.0.0.1:4005/health; then break; fi
+            if curl -sf http://127.0.0.1:4005/livez; then break; fi
             sleep 1
           done
+          curl -sf http://127.0.0.1:4005/readyz
+          curl -sf http://127.0.0.1:4005/health
           curl -sf http://127.0.0.1:4005/api/vault/status
+          curl -sfI http://127.0.0.1:4005/ | grep -qi '^content-security-policy:'
+          docker inspect --format '{{.State.Health.Status}}' vaultmesh
           curl -sf http://127.0.0.1:4005/ | grep -q '<div id="root"></div>'
           test "$(docker exec vaultmesh id -u)" != "0"
           docker exec vaultmesh test -f /app/data/vaultmesh.db
+
+      - name: Stop container and check it shuts down cleanly
+        run: |
+          docker stop -t 15 vaultmesh
+          test "$(docker inspect --format '{{.State.ExitCode}}' vaultmesh)" = "0"
 
       - name: Container logs
         if: always()

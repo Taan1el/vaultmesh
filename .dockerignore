@@ -11,3 +11,12 @@ docs
 .env.*
 Dockerfile
 docker-compose.yml
+.tmp
+test-results
+playwright-report
+tests
+server/test
+playwright.config.ts
+**/*.db
+**/*.db-wal
+**/*.db-shm
