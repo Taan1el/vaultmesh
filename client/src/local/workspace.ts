@@ -19,6 +19,25 @@ export class WorkspaceConflictError extends Error {
   }
 }
 
+/** A write the browser refused because storage is full. The open vault and typed values are untouched. */
+export class StorageFullError extends Error {
+  constructor() {
+    super('Browser storage is full, so this change was not saved. Your open vault and the values you typed are unchanged. Export an encrypted backup, free some browser storage space, then save again.');
+    this.name = 'StorageFullError';
+  }
+}
+
+function isQuotaError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const { name, code } = error as { name?: unknown; code?: unknown };
+  return name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED' || code === 22 || code === 1014;
+}
+
+/** Turns a refused write caused by a full disk into a message that says what to do. Other errors pass through. */
+function writeFailure(error: unknown): unknown {
+  return isQuotaError(error) ? new StorageFullError() : error;
+}
+
 type Migration = (database: IDBDatabase, transaction: IDBTransaction) => void;
 
 // Add one migration per database version. IndexedDB applies the whole upgrade
@@ -179,9 +198,9 @@ export function saveWorkspace<T>(data: T, options?: { mode?: WorkspaceMode; expe
           }
         };
       });
-    });
+    }).catch((error: unknown) => { throw writeFailure(error); });
   } catch (error: unknown) {
-    return Promise.reject(error);
+    return Promise.reject(writeFailure(error));
   }
 }
 
@@ -198,5 +217,33 @@ export function loadMode(): Promise<WorkspaceMode> {
 }
 
 export function saveMode(mode: WorkspaceMode): Promise<void> {
-  return serialize(() => writeRecords([{ key: MODE_KEY, value: mode }]));
+  return serialize(() => writeRecords([{ key: MODE_KEY, value: mode }])).catch((error: unknown) => { throw writeFailure(error); });
+}
+
+export type PersistenceResult = 'granted' | 'denied' | 'unsupported';
+
+let persistenceRequest: Promise<PersistenceResult> | undefined;
+
+/**
+ * Asks the browser once per page load to keep this origin's storage from being cleared
+ * under pressure. Call it after the first successful save. Later calls return the same answer.
+ */
+export function requestPersistence(): Promise<PersistenceResult> {
+  persistenceRequest ??= (async (): Promise<PersistenceResult> => {
+    const storage = typeof navigator === 'undefined' ? undefined : navigator.storage;
+    if (!storage || typeof storage.persist !== 'function') return 'unsupported';
+    try {
+      if (typeof storage.persisted === 'function' && await storage.persisted()) return 'granted';
+      return (await storage.persist()) ? 'granted' : 'denied';
+    } catch {
+      return 'denied';
+    }
+  })();
+  return persistenceRequest;
+}
+
+export function describePersistence(result: PersistenceResult): string {
+  if (result === 'granted') return 'Browser storage is marked persistent, so the browser will not clear this vault to free space.';
+  if (result === 'denied') return 'The browser did not mark this storage persistent, so it may clear the vault when space runs low. Keep an exported backup outside this browser.';
+  return 'This browser cannot mark storage persistent, so it may clear the vault when space runs low. Keep an exported backup outside this browser.';
 }

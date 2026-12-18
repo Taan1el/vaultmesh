@@ -1,16 +1,18 @@
 import { useState } from 'react';
 import type { VaultState } from '../../../shared/types';
 import { shareIndex } from './format';
+import { FieldError, fieldAria, type Problem } from './ErrorSummary';
 
 interface UnsealPanelProps {
   state: VaultState | null;
   shares: string[];
   busy: boolean;
   onSubmit: (share: string) => Promise<boolean>;
+  problem?: Problem | null;
   onReset: () => void;
 }
 
-export function UnsealPanel({ state, shares, busy, onSubmit, onReset }: UnsealPanelProps) {
+export function UnsealPanel({ state, shares, busy, onSubmit, onReset, problem = null }: UnsealPanelProps) {
   const [shareInput, setShareInput] = useState('');
   const sealed = state?.status === 'SEALED';
   const threshold = state?.threshold ?? 3;
@@ -49,6 +51,7 @@ export function UnsealPanel({ state, shares, busy, onSubmit, onReset }: UnsealPa
           <label htmlFor="custodian-share">Custodian share</label>
           <textarea
             id="custodian-share"
+            {...fieldAria('custodian-share', problem)}
             value={shareInput}
             onChange={(event) => setShareInput(event.target.value)}
             rows={3}
@@ -56,6 +59,7 @@ export function UnsealPanel({ state, shares, busy, onSubmit, onReset }: UnsealPa
             autoComplete="off"
             placeholder="vmshare-01-..."
           />
+          <FieldError id="custodian-share" problem={problem} />
           <div className="button-row" style={{ marginTop: '0.75rem' }}>
             <button type="button" className="btn btn-primary" onClick={() => void submit()} disabled={busy || !shareInput.trim()}>
               Submit share

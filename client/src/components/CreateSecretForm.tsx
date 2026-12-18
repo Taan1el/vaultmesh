@@ -1,9 +1,11 @@
 import { useState, type FormEvent } from 'react';
+import { FieldError, fieldAria, type Problem } from './ErrorSummary';
 import type { CreateSecretDto } from '../../../shared/types';
 
 interface CreateSecretFormProps {
   disabled: boolean;
   onCreate: (dto: CreateSecretDto) => Promise<boolean>;
+  problem?: Problem | null;
 }
 
 const sampleForm = {
@@ -17,7 +19,7 @@ const sampleForm = {
 
 const emptyForm = { ...sampleForm, path: '', name: '', description: '', plaintext: '' };
 
-export function CreateSecretForm({ disabled, onCreate }: CreateSecretFormProps) {
+export function CreateSecretForm({ disabled, onCreate, problem = null }: CreateSecretFormProps) {
   const [form, setForm] = useState(sampleForm);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -44,6 +46,8 @@ export function CreateSecretForm({ disabled, onCreate }: CreateSecretFormProps) 
         <label>
           Path
           <input
+            id="create-path"
+            {...fieldAria('create-path', problem)}
             value={form.path}
             onChange={(event) => setForm({ ...form, path: event.target.value })}
             placeholder="secret/team/service"
@@ -52,26 +56,35 @@ export function CreateSecretForm({ disabled, onCreate }: CreateSecretFormProps) 
             required
           />
         </label>
+        <FieldError id="create-path" problem={problem} />
         <label>
           Name
           <input
+            id="create-name"
+            {...fieldAria('create-name', problem)}
             value={form.name}
             onChange={(event) => setForm({ ...form, name: event.target.value })}
             maxLength={100}
             required
           />
         </label>
+        <FieldError id="create-name" problem={problem} />
         <label>
           Description
           <input
+            id="create-description"
+            {...fieldAria('create-description', problem)}
             value={form.description}
             onChange={(event) => setForm({ ...form, description: event.target.value })}
             maxLength={500}
           />
         </label>
+        <FieldError id="create-description" problem={problem} />
         <label>
           Plaintext
           <textarea
+            id="create-plaintext"
+            {...fieldAria('create-plaintext', problem)}
             value={form.plaintext}
             onChange={(event) => setForm({ ...form, plaintext: event.target.value })}
             rows={4}
@@ -79,6 +92,7 @@ export function CreateSecretForm({ disabled, onCreate }: CreateSecretFormProps) 
             required
           />
         </label>
+        <FieldError id="create-plaintext" problem={problem} />
         <label className="check">
           <input
             type="checkbox"
@@ -92,19 +106,22 @@ export function CreateSecretForm({ disabled, onCreate }: CreateSecretFormProps) 
             <label>
               Lease TTL (seconds)
               <input
+                id="create-ttl"
+                {...fieldAria('create-ttl', problem)}
+                aria-describedby={problem?.field === 'create-ttl' ? 'create-ttl-error ttl-hint' : 'ttl-hint'}
                 type="number"
                 min="10"
                 max="3600"
                 step="1"
                 value={form.ttlSeconds}
                 onChange={(event) => setForm({ ...form, ttlSeconds: Number(event.target.value) })}
-                aria-describedby="ttl-hint"
                 required
               />
             </label>
             <small id="ttl-hint" className="field-help">
               Renewals can extend a lease up to 5 times this TTL.
             </small>
+            <FieldError id="create-ttl" problem={problem} />
           </div>
         ) : null}
         <button type="submit" className="btn btn-primary" disabled={disabled}>

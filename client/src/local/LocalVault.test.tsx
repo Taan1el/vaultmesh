@@ -5,9 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocalVault } from './LocalVault';
 import { createVault, putEntry, recoverVault, recoveryShares, sealData, serializeVault, unlockVault, type VaultFile } from './vault';
 import { axe } from '../test/axe';
+import { StorageFullError } from './workspace';
 
-const storage = vi.hoisted(() => ({ load: vi.fn(), save: vi.fn(), download: vi.fn() }));
-vi.mock('./workspace', async (original) => ({ ...await original<object>(), loadWorkspaceSnapshot: storage.load, saveWorkspace: storage.save }));
+const storage = vi.hoisted(() => ({ load: vi.fn(), save: vi.fn(), download: vi.fn(), persist: vi.fn() }));
+vi.mock('./workspace', async (original) => ({ ...await original<object>(), loadWorkspaceSnapshot: storage.load, saveWorkspace: storage.save, requestPersistence: storage.persist }));
 vi.mock('./files', () => ({ downloadFile: storage.download }));
 // Every create, unlock, rotate and import runs PBKDF2 at the real 600,000 iterations, which can take several
 // seconds on a slow or busy machine. Wait for results longer than Testing Library's 1 second default, and give
@@ -34,6 +35,7 @@ async function add() {
 }
 beforeEach(() => {
   vi.stubGlobal('crypto', webcrypto); storage.load.mockReset(); storage.save.mockReset(); storage.download.mockReset();
+  storage.persist.mockReset(); storage.persist.mockResolvedValue('unsupported');
   let revision = 0; storage.save.mockImplementation(async () => ++revision); sessionStorage.clear();
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
@@ -348,5 +350,74 @@ describe('local encrypted notebook', { timeout: KDF_TEST_TIMEOUT }, () => {
     await open(); await create(); fireEvent.click(screen.getByRole('button', { name: 'Lock vault' }));
     expect(screen.getByRole('status')).toHaveTextContent('The key was zeroed and decrypted entries, form fields, recovery shares and the activity list were removed from this page.');
     expect(screen.getByRole('status')).not.toHaveTextContent('clipboard');
+  });
+  it('shows a focused error summary that links to the field and keeps what was typed', async () => {
+    await open(); change('Passphrase', phrase); change('Confirm passphrase', `${phrase} extra`);
+    fireEvent.click(screen.getByRole('button', { name: 'Create vault' }));
+
+    const summary = await screen.findByRole('alert');
+    expect(within(summary).getByRole('heading', { name: 'There is a problem' })).toBeInTheDocument();
+    await waitFor(() => expect(summary).toHaveFocus());
+    expect(document.title).toMatch(/^Error: /);
+    const link = within(summary).getByRole('link', { name: /confirmation does not match. Type the same passphrase/ });
+    fireEvent.click(link);
+    const field = screen.getByLabelText('Confirm passphrase');
+    expect(field).toHaveFocus(); expect(field).toHaveAttribute('aria-invalid', 'true');
+    expect(field).toHaveAccessibleDescription(/Type the same passphrase in both fields/);
+    expect(field).toHaveValue(`${phrase} extra`); expect(screen.getByLabelText('Passphrase', { exact: true })).toHaveValue(phrase);
+    expect(storage.save).not.toHaveBeenCalled();
+  });
+  it('tells the user to export a backup and free space when browser storage is full, and keeps the open vault and typed values', async () => {
+    await open(); await create(); await add();
+    storage.save.mockRejectedValueOnce(new StorageFullError());
+    change('Secret path', 'second/path'); change('Secret value', 'second value');
+    fireEvent.click(screen.getByRole('button', { name: 'Save secret' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Browser storage is full');
+    expect(alert).toHaveTextContent('Export an encrypted backup, free some browser storage space');
+    expect(within(alert).queryByRole('link')).toBeNull();
+    expect(screen.getByLabelText('Secret path')).toHaveValue('second/path'); expect(screen.getByLabelText('Secret value')).toHaveValue('second value');
+    expect(screen.getByRole('button', { name: 'Lock vault' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Inspect synthetic/path' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Inspect second/path' })).toBeNull();
+    // The export button still works from the saved vault, then a later save goes through.
+    fireEvent.click(screen.getByRole('button', { name: 'Export vault' })); expect(storage.download).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Save secret' })); await screen.findByText('Secret encrypted and saved.');
+    expect(screen.getByRole('button', { name: 'Inspect second/path' })).toBeInTheDocument();
+  }, KDF_TEST_TIMEOUT);
+  it('asks for persistent storage once after the first save and shows the answer', async () => {
+    storage.persist.mockResolvedValue('granted');
+    await open(); await create();
+    expect(await screen.findByText(/Browser storage is marked persistent/)).toBeInTheDocument();
+    await add(); expect(storage.persist).toHaveBeenCalledTimes(1);
+  }, KDF_TEST_TIMEOUT);
+  it('says when the browser refuses persistent storage', async () => {
+    storage.persist.mockResolvedValue('denied');
+    await open(); await create();
+    expect(await screen.findByText(/did not mark this storage persistent.*exported backup/)).toBeInTheDocument();
+  }, KDF_TEST_TIMEOUT);
+  it('moves focus to the ledger heading after a secret is deleted and to the create form after the vault is deleted', async () => {
+    await open(); await create(); await add(); vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const remove = screen.getByRole('button', { name: 'Delete synthetic/path' }); remove.focus();
+    fireEvent.click(remove); await screen.findByText('Secret deleted.');
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Encrypted secret ledger' })).toHaveFocus());
+    expect(document.body).not.toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: /^Status/ }));
+    const wipe = screen.getByRole('button', { name: 'Delete vault' }); wipe.focus(); fireEvent.click(wipe);
+    await screen.findByText('Saved encrypted vault deleted. You can create or import another vault.');
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Create your encrypted vault' })).toHaveFocus());
+  }, KDF_TEST_TIMEOUT);
+  it('shows the import problem as a focused summary inside the dialog and links to the file field', async () => {
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: 'Import vault' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Import vault' }));
+    const summary = await within(dialog).findByRole('alert');
+    expect(summary).toHaveTextContent('Choose an encrypted vault JSON file to import.');
+    await waitFor(() => expect(summary).toHaveFocus());
+    fireEvent.click(within(summary).getByRole('link'));
+    expect(within(dialog).getByLabelText('Encrypted vault JSON')).toHaveFocus();
+    expect(within(dialog).getByLabelText('Encrypted vault JSON')).toHaveAttribute('aria-invalid', 'true');
   });
 });

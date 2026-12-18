@@ -43,12 +43,16 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   } catch {
     throw new Error('Could not reach the VaultMesh API. Check that the server is running.');
   }
+  // Errors arrive as application/problem+json (RFC 9457). It is plain JSON, so one parser reads
+  // it and any other JSON body. `error` is kept for older servers; `detail` is the standard member.
   const payload = await response.json().catch(() => ({}));
 
   if (!response.ok) {
-    const message =
-      payload && typeof payload.error === 'string' ? payload.error : `Request failed with status ${response.status}`;
-    throw new Error(message);
+    const known = payload && typeof payload === 'object' ? (payload as { error?: unknown; detail?: unknown }) : {};
+    const text = typeof known.error === 'string' ? known.error : typeof known.detail === 'string' ? known.detail : '';
+    const retryAfter = Number(response.headers?.get?.('Retry-After'));
+    const wait = response.status === 429 && Number.isFinite(retryAfter) && retryAfter > 0 ? ` Try again in ${retryAfter} seconds.` : '';
+    throw new Error(`${text || `Request failed with status ${response.status}`}${wait}`);
   }
 
   return payload as T;
@@ -100,6 +104,9 @@ export const isDemoMode = import.meta.env.VITE_DEMO_MODE === 'true';
 
 // The one place that picks the backend for the whole dashboard.
 export const api: VaultApi = isDemoMode ? demoApi : httpApi;
+
+/** Returns a message once the demo vault could not be saved to browser storage. Only available in demo mode. */
+export const storageWarning: (() => string | null) | null = isDemoMode ? () => demoApi.persistenceWarning() : null;
 
 /** Clears the in-browser demo vault. Only available in demo mode. */
 export const resetDemoData: (() => Promise<void>) | null = isDemoMode ? () => demoApi.reset() : null;

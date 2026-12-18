@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import type {
   AuditEntry,
@@ -11,13 +11,14 @@ import type {
   StoredSecret,
   VaultState,
 } from '../../shared/types';
-import { api, isDemoMode, resetDemoData } from './services/api';
+import { api, isDemoMode, resetDemoData, storageWarning } from './services/api';
 import { AuditLedger } from './components/AuditLedger';
 import { CreateSecretForm } from './components/CreateSecretForm';
 import { DemoBanner } from './components/DemoBanner';
 import { LeaseList } from './components/LeaseList';
 import { SecretDrawer } from './components/SecretDrawer';
 import { UnsealPanel } from './components/UnsealPanel';
+import { ErrorSummary, type Problem } from './components/ErrorSummary';
 import { countLabel, errorMessage, formatDateTime, maskHex } from './components/format';
 
 const REFRESH_INTERVAL_MS = 5000;
@@ -44,7 +45,17 @@ interface Snapshot {
   shares: string[];
 }
 
-type Notice = { kind: 'success' | 'error'; text: string } | null;
+/** `form` marks an error from a submitted form: it gets the focused error summary and links to `field`. */
+type Notice = { kind: 'success' | 'error'; text: string; form?: boolean; field?: string } | null;
+
+/** Maps a create-secret error to its input. The API names the field first, such as "path must be a string". */
+function createSecretField(text: string): string | undefined {
+  if (/already exists/.test(text)) return 'create-path';
+  const named = /^(path|name|description|plaintext|ttlSeconds|maxTtlSeconds)\b/.exec(text);
+  if (!named) return undefined;
+  return { path: 'create-path', name: 'create-name', description: 'create-description', plaintext: 'create-plaintext', ttlSeconds: 'create-ttl', maxTtlSeconds: 'create-ttl' }[named[1] as 'path'];
+}
+const unsealField = (): string => 'custodian-share';
 
 const emptySnapshot: Snapshot = {
   state: null,
@@ -67,6 +78,14 @@ export function App() {
   const latestRefresh = useRef(0);
   const lastRefreshFailed = useRef(false);
   const drawerTrigger = useRef<HTMLElement | null>(null);
+  const inventoryHeading = useRef<HTMLHeadingElement>(null);
+  // Deleting a row removes the control that had focus. After the list re-renders, focus moves to its heading.
+  const [deletedCount, setDeletedCount] = useState(0);
+  useEffect(() => {
+    if (deletedCount === 0) return;
+    const active = document.activeElement;
+    if (!active || active === document.body || !document.body.contains(active)) inventoryHeading.current?.focus();
+  }, [deletedCount]);
 
   const refresh = useCallback(async () => {
     const refreshId = ++latestRefresh.current;
@@ -105,16 +124,19 @@ export function App() {
     return () => window.clearInterval(id);
   }, [refresh]);
 
-  async function runAction<T>(action: () => Promise<T>, success: string | ((result: T) => string)): Promise<boolean> {
+  async function runAction<T>(action: () => Promise<T>, success: string | ((result: T) => string), fieldFor?: (text: string) => string | undefined): Promise<boolean> {
     setBusy(true);
     setNotice(null);
     let ok = false;
     try {
       const result = await action();
-      setNotice({ kind: 'success', text: typeof success === 'function' ? success(result) : success });
+      const text = typeof success === 'function' ? success(result) : success;
+      const warning = storageWarning?.();
+      setNotice(warning ? { kind: 'error', text: `${text.replace(/\.$/, "")}. ${warning}` } : { kind: 'success', text });
       ok = true;
     } catch (error) {
-      setNotice({ kind: 'error', text: errorMessage(error, 'Action failed') });
+      const text = errorMessage(error, 'Action failed');
+      setNotice(fieldFor ? { kind: 'error', text, form: true, field: fieldFor(text) } : { kind: 'error', text });
     }
     await refresh();
     setBusy(false);
@@ -147,6 +169,7 @@ export function App() {
     if (!window.confirm(`Delete ${secret.path}? Its leases are removed too. This cannot be undone.`)) return;
     if (selectedSecret?.id === secret.id) closeDrawer();
     await runAction(() => api.deleteSecret(secret.path), `Deleted ${secret.path}`);
+    setDeletedCount((count) => count + 1);
   }
 
   async function seal() {
@@ -161,7 +184,8 @@ export function App() {
       (progress) =>
         progress.unsealed
           ? 'Vault unsealed'
-          : `Share accepted. ${countLabel(progress.sharesRemaining, 'more share', 'more shares')} needed.`
+          : `Share accepted. ${countLabel(progress.sharesRemaining, 'more share', 'more shares')} needed.`,
+      unsealField
     );
   }
 
@@ -181,9 +205,14 @@ export function App() {
   }
 
   function createSecret(dto: CreateSecretDto): Promise<boolean> {
-    return runAction(() => api.createSecret(dto), `Encrypted and stored ${dto.path.trim()}`);
+    return runAction(() => api.createSecret(dto), `Encrypted and stored ${dto.path.trim()}`, createSecretField);
   }
 
+  // A new object only when the notice changes, so the summary takes focus once per failed submit.
+  const formProblem = useMemo<Problem | null>(
+    () => (notice?.kind === 'error' && notice.form ? { message: notice.text, field: notice.field } : null),
+    [notice]
+  );
   const { state } = snapshot;
   const sealed = state?.status === 'SEALED';
   const staticSecrets = snapshot.secrets.filter((secret) => !secret.isDynamic).length;
@@ -264,7 +293,8 @@ export function App() {
           </header>
           {sealed ? <p className="header-hint">Sealed: key operations stay disabled until the vault is unsealed.</p> : null}
 
-          {notice ? (
+          <ErrorSummary problem={formProblem} />
+          {notice && !formProblem ? (
             <p className={`notice ${notice.kind}`} role={notice.kind === 'error' ? 'alert' : 'status'}>
               {notice.text}
             </p>
@@ -301,6 +331,7 @@ export function App() {
                   shares={snapshot.shares}
                   busy={busy}
                   onSubmit={submitShare}
+                  problem={formProblem}
                   onReset={() => void runAction(api.resetUnseal, 'Submitted shares cleared')}
                 />
               </div>
@@ -311,7 +342,7 @@ export function App() {
             <div className="section">
               <section className="panel" aria-labelledby="secrets-title">
                 <div className="panel-heading">
-                  <h3 id="secrets-title">Secret inventory</h3>
+                  <h3 id="secrets-title" ref={inventoryHeading} tabIndex={-1}>Secret inventory</h3>
                   <div className="panel-heading-meta">
                     <span>{loading ? 'Loading' : countLabel(snapshot.secrets.length, 'path')}</span>
                   </div>
@@ -386,7 +417,7 @@ export function App() {
               </section>
 
               <div className="split">
-                <CreateSecretForm disabled={busy || !state || sealed} onCreate={createSecret} />
+                <CreateSecretForm disabled={busy || !state || sealed} onCreate={createSecret} problem={formProblem} />
 
                 <section className="panel access-panel" aria-labelledby="access-policy-title">
                   <div className="panel-heading">

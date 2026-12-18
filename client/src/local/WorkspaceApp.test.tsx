@@ -6,7 +6,7 @@ import { axe } from '../test/axe';
 
 const store = vi.hoisted(() => ({ load: vi.fn(), mode: vi.fn(), workspace: vi.fn() }));
 vi.mock('./workspace', () => ({ loadMode: store.load, saveMode: store.mode, saveWorkspace: store.workspace }));
-vi.mock('../services/api', () => ({ isDemoMode: true }));
+vi.mock('../services/api', () => ({ isDemoMode: true, storageWarning: null }));
 vi.mock('../App', () => ({ App: () => <main aria-label="Sample console">Sample console</main> }));
 vi.mock('./LocalVault', () => ({ LocalVault: () => <main aria-label="Encrypted workspace">Encrypted workspace</main> }));
 

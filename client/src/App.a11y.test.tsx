@@ -10,6 +10,7 @@ vi.mock('./services/api', () => ({
   api: mocks.api,
   isDemoMode: false,
   resetDemoData: null,
+  storageWarning: null,
 }));
 
 const iso = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();

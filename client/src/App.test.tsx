@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   api: {} as VaultApi,
   demoMode: false,
   resetDemoData: null as null | (() => Promise<void>),
+  storageWarning: null as null | (() => string | null),
 }));
 vi.mock('./services/api', () => ({
   api: mocks.api,
@@ -23,6 +24,9 @@ vi.mock('./services/api', () => ({
   },
   get resetDemoData() {
     return mocks.demoMode ? mocks.resetDemoData : null;
+  },
+  get storageWarning() {
+    return mocks.demoMode ? mocks.storageWarning : null;
   },
 }));
 
@@ -192,6 +196,7 @@ beforeEach(() => {
   Object.assign(mocks.api, fake.api);
   mocks.demoMode = false;
   mocks.resetDemoData = null;
+  mocks.storageWarning = null;
 });
 
 afterEach(() => {
@@ -292,6 +297,76 @@ describe('App', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('already exists');
     expect(screen.getByLabelText('Path')).toHaveValue('secret/apps/reporting');
+  });
+
+  it('shows a form error as a focused summary that links to the field and keeps the values', async () => {
+    fake.api.createSecret.mockRejectedValueOnce(new Error('path segments may only use letters, digits, "_", "-" and "."'));
+    await renderLoaded();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Encrypt secret' }));
+
+    const summary = await screen.findByRole('alert');
+    expect(within(summary).getByRole('heading', { name: 'There is a problem' })).toBeInTheDocument();
+    await waitFor(() => expect(summary).toHaveFocus());
+    expect(document.title).toMatch(/^Error: /);
+    const link = within(summary).getByRole('link', { name: /path segments may only use/ });
+    fireEvent.click(link);
+    expect(screen.getByLabelText('Path')).toHaveFocus();
+    expect(screen.getByLabelText('Path')).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByLabelText('Path')).toHaveValue('secret/apps/reporting');
+    // The same text sits beside the field.
+    expect(document.getElementById('create-path-error')).toHaveTextContent('path segments may only use');
+    expect(screen.getByLabelText('Path')).toHaveAccessibleDescription(/path segments may only use/);
+  });
+
+  it('links a share error to the custodian share field', async () => {
+    fake.vault.status = 'SEALED';
+    fake.api.unseal.mockRejectedValueOnce(new Error('Invalid share format. Expected vmshare-{index}-{hex}'));
+    await renderLoaded();
+    go('Status');
+
+    fireEvent.change(screen.getByLabelText('Custodian share'), { target: { value: 'nope' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Submit share' }));
+
+    const summary = await screen.findByRole('alert');
+    fireEvent.click(within(summary).getByRole('link', { name: /Invalid share format/ }));
+    expect(screen.getByLabelText('Custodian share')).toHaveFocus();
+    expect(screen.getByLabelText('Custodian share')).toHaveValue('nope');
+  });
+
+  it('does not take focus for an error that is not about a form field', async () => {
+    fake.api.renewLease.mockRejectedValueOnce(new Error('Lease already expired'));
+    await renderLoaded();
+    go('Leases');
+    fireEvent.click(screen.getByRole('button', { name: /Renew lease/ }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Lease already expired');
+    expect(within(alert).queryByRole('heading')).not.toBeInTheDocument();
+    expect(alert).not.toHaveFocus();
+  });
+
+  it('moves focus to the inventory heading after a secret is deleted', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    await renderLoaded();
+    const remove = screen.getByRole('button', { name: 'Delete secret/test/api' });
+    remove.focus();
+
+    fireEvent.click(remove);
+
+    await waitFor(() => expect(screen.queryByText('Test API key')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Secret inventory' })).toHaveFocus());
+    expect(document.body).not.toHaveFocus();
+  });
+
+  it('says so when the sample vault could not be saved to browser storage', async () => {
+    mocks.demoMode = true;
+    mocks.storageWarning = () => 'Browser storage is full or blocked, so sample data changes are kept in this tab only.';
+    await renderLoaded();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Encrypt secret' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Encrypted and stored secret/apps/reporting. Browser storage is full or blocked');
   });
 
   it('sends TTL only for dynamic secrets', async () => {

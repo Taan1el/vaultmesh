@@ -76,7 +76,11 @@ export interface StorageLike {
 export interface DemoApi extends VaultApi {
   /** Deletes all demo data. The next call creates a fresh sample vault. */
   reset(): Promise<void>;
+  /** Set once a save to browser storage failed (full or blocked). Changes then live in this tab only. */
+  persistenceWarning(): string | null;
 }
+
+export const PERSISTENCE_WARNING = 'Browser storage is full or blocked, so sample data changes are kept in this tab only and are lost when it closes. Free some browser storage space, then reload.';
 
 export function memoryStorage(): StorageLike {
   const items = new Map<string, string>();
@@ -124,6 +128,7 @@ export function createDemoApi(storageFactory: () => StorageLike = browserStorage
   let keks = new Map<number, Uint8Array>();
   const submittedShares = new Map<number, string>();
   let queue: Promise<unknown> = Promise.resolve();
+  let persistenceWarning: string | null = null;
 
   const getStorage = () => (storage ??= storageFactory());
 
@@ -138,7 +143,8 @@ export function createDemoApi(storageFactory: () => StorageLike = browserStorage
     try {
       getStorage().setItem(DEMO_STORAGE_KEY, JSON.stringify(v));
     } catch {
-      // Storage full or blocked: continue in memory for this page view.
+      // Storage full or blocked: continue in memory for this page view, and say so.
+      persistenceWarning = PERSISTENCE_WARNING;
       storage = memoryStorage();
       storage.setItem(DEMO_STORAGE_KEY, JSON.stringify(v));
     }
@@ -703,6 +709,8 @@ export function createDemoApi(storageFactory: () => StorageLike = browserStorage
         const hashes = await Promise.all(auditChainInputs(v.audit).map((input) => sha256Hex(input)));
         return checkAuditChain(v.audit, hashes, nowIso());
       }),
+
+    persistenceWarning: () => persistenceWarning,
 
     reset: () =>
       enqueue(async () => {

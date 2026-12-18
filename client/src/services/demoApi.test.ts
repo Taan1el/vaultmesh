@@ -244,6 +244,27 @@ describe('demo API', () => {
     expect(JSON.parse(storage.getItem(DEMO_STORAGE_KEY)!).secrets.some((s: { plaintext?: string }) => 'plaintext' in s)).toBe(false);
   });
 
+  it('keeps working in memory and says so when browser storage refuses a write', async () => {
+    const real = memoryStorage();
+    let full = false;
+    const storage: StorageLike = {
+      getItem: (key) => real.getItem(key),
+      removeItem: (key) => real.removeItem(key),
+      setItem: (key, value) => {
+        if (full && key === DEMO_STORAGE_KEY) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+        real.setItem(key, value);
+      },
+    };
+    const api = createDemoApi(() => storage);
+    await api.status();
+    expect(api.persistenceWarning()).toBeNull();
+
+    full = true;
+    await api.createSecret({ path: 'secret/demo/unsaved', name: 'Unsaved', plaintext: 'still readable' });
+    expect(api.persistenceWarning()).toMatch(/full or blocked.*this tab only.*Free some browser storage space/);
+    expect((await api.readSecret('secret/demo/unsaved')).plaintext).toBe('still readable');
+  });
+
   it('picks up changes made by another tab', async () => {
     const storage = memoryStorage();
     const tabA = createDemoApi(() => storage);
