@@ -23,6 +23,8 @@ import { assertLeaseRevocable, LEASE_MAX_RENEWALS, planLeaseRenewal } from '../.
 import { auditChainInputs, checkAuditChain, GENESIS_HASH } from '../../../shared/audit.js';
 import { SAMPLE_SECRETS } from '../../../shared/seed.js';
 import { evaluateReadPolicy } from '../../../shared/accessPolicy.js';
+import type { Logger } from 'pino';
+import { logger as defaultLogger } from '../logger.js';
 
 const UNSEAL_THRESHOLD = 3;
 const TOTAL_SHARES = 5;
@@ -38,7 +40,7 @@ export class VaultService {
   private masterShares: string[] = [];
   private reaperTimer: NodeJS.Timeout | null = null;
 
-  constructor(db: VaultDatabase) {
+  constructor(db: VaultDatabase, private log: Logger = defaultLogger) {
     this.db = db;
     this.bootstrapVault();
     this.startLeaseReaper();
@@ -580,6 +582,15 @@ export class VaultService {
     }));
   }
 
+  /** Record metadata used to build an ETag. It never decrypts anything. */
+  getSecretRevision(pathOrId: string): { id: string; path: string; version: number; kekVersion: number; updatedAt: string } | undefined {
+    const cleanQuery = parseSecretPath(pathOrId);
+    this.assertUnsealed();
+    const row = this.db.getDb().prepare('SELECT id, path, version, kek_version, updated_at FROM secrets WHERE path = ? OR id = ?').get(cleanQuery, cleanQuery) as any;
+    if (!row) return undefined;
+    return { id: row.id, path: row.path, version: row.version, kekVersion: row.kek_version, updatedAt: row.updated_at };
+  }
+
   deleteSecret(pathOrId: string, actor = 'developer', ip = '127.0.0.1'): { path: string } {
     const cleanQuery = parseSecretPath(pathOrId);
     this.assertUnsealed();
@@ -750,7 +761,7 @@ export class VaultService {
       rawDb.exec('COMMIT;');
     } catch (err) {
       rawDb.exec('ROLLBACK;');
-      console.error('Failed to sweep expired leases:', err);
+      this.log.error({ event: 'lease.sweep.failed', err: err instanceof Error ? { type: err.name, stack: err.stack } : undefined }, 'Failed to sweep expired leases');
     }
 
     return expiredRows.length;

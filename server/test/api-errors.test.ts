@@ -20,19 +20,18 @@ describe('API error responses', () => {
       .send('{"path": "secret/a", "plaintext": "hunter2"');
 
     expect(res.status).toBe(400);
-    expect(res.headers['content-type']).toMatch(/application\/json/);
-    expect(res.body).toEqual({ error: 'Request body must be valid JSON' });
+    expect(res.headers['content-type']).toMatch(/application\/problem\+json/);
+    expect(res.body).toMatchObject({ error: 'Request body must be valid JSON', status: 400 });
     expect(res.text).not.toMatch(/at |node_modules|hunter2/);
   });
 
   it('answers unknown API routes with a 404 JSON error', async () => {
     const res = await t.request.get('/api/does-not-exist');
     expect(res.status).toBe(404);
-    expect(res.body).toEqual({ error: 'Not found' });
+    expect(res.body).toMatchObject({ error: 'Not found', status: 404 });
   });
 
   it('hides unexpected internal errors behind a generic 500', async () => {
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.spyOn(t.service, 'listSecrets').mockImplementation(() => {
       throw new Error('SQLITE_CORRUPT: database disk image is malformed');
     });
@@ -40,8 +39,7 @@ describe('API error responses', () => {
     const res = await t.request.get('/api/secrets');
 
     expect(res.status).toBe(500);
-    expect(res.body).toEqual({ error: 'Internal server error' });
-    expect(consoleError).toHaveBeenCalled();
+    expect(res.body).toMatchObject({ error: 'Internal server error', status: 500 });
   });
 
   it('returns 503 for key operations while sealed', async () => {

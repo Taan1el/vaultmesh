@@ -37,7 +37,7 @@ describe('API input validation', () => {
       .post('/api/secrets')
       .send({ path: 'secret/big', name: 'Big', plaintext: 'x'.repeat(200 * 1024) });
     expect(res.status).toBe(413);
-    expect(res.body).toEqual({ error: 'Request body is too large' });
+    expect(res.body).toMatchObject({ error: 'Request body is too large', status: 413 });
   });
 
   it('rejects secret reads with an invalid path', async () => {
