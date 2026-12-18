@@ -68,6 +68,12 @@ None of these are required to run the defaults shown above.
 | `PORT` | server | `4005` | Port the Express API listens on. See `server/.env.example`. |
 | `HOST` | server | `127.0.0.1` | Interface the API binds to. The API has no authentication, so this defaults to loopback only. |
 | `VAULTMESH_DB_PATH` | server | `server/data/vaultmesh.db` | Where the SQLite database file is stored. |
+| `LOG_LEVEL` | server | `info` (`silent` under test) | One of `fatal`, `error`, `warn`, `info`, `debug`, `trace`, `silent`. Logs are JSON lines on stdout. |
+| `VAULTMESH_TRUST_PROXY` | server | off | Number of reverse-proxy hops to trust for the client address, such as `1`. Never `true`. Set it when the API runs behind a proxy, or every client shares the proxy's rate-limit counter. |
+| `VAULTMESH_RATE_LIMIT_UNSEAL` | server | `20` | Requests per window, per client address, to `/api/vault/unseal` and `/api/vault/unseal/reset` combined. |
+| `VAULTMESH_RATE_LIMIT_SENSITIVE` | server | `30` | Requests per window to seal, key rotation, re-wrap, audit verification and secret reads combined. |
+| `VAULTMESH_RATE_LIMIT_GENERAL` | server | `600` | Requests per window to any `/api` route. |
+| `VAULTMESH_RATE_LIMIT_WINDOW_SECONDS` | server | `60` | Length of the rate-limit window. |
 | `VITE_API_TARGET` | client (dev only) | `http://127.0.0.1:4005` | Where the Vite dev server proxies `/api` requests, for when the server runs on a different port. See `client/.env.example`. |
 
 ## Scripts
@@ -140,10 +146,12 @@ vaultmesh/
     src/components/          AuditLedger, CreateSecretForm, DemoBanner, LeaseList, SecretDrawer, UnsealPanel
     src/services/            api.ts (real API, and the demo/real switch), demoApi.ts (in-browser vault), demoCrypto.ts (Web Crypto envelope encryption)
   server/                    Express API
-    src/app.ts               Express app: JSON body parsing, API mount, static client build, JSON error handling
+    src/app.ts               Express app: security headers, body limits, rate limits, API mount, static client build, problem+json error handling, health checks
+    src/http/                Problem responses, route allowlists, rate limits, request logging, ETags
+    src/lifecycle.ts, src/logger.ts  Graceful shutdown and the pino logger
     src/services/            vault.service.ts: seal/unseal, KEK rotation, secrets, leases, audit
     src/crypto/              envelope.ts (AES-256-GCM), shamir.ts (Buffer wrapper over shared/shamir.ts)
-    src/db/database.ts       SQLite schema and connection (node:sqlite, WAL mode)
+    src/db/database.ts       SQLite connection settings, versioned schema (node:sqlite, WAL mode)
     src/routes/, src/controllers/  Route table and request handling
   shared/                    Validation, Shamir secret sharing, lease rules, audit hash chain and seed data used by both the server and the browser demo
   docs/screenshots/          README screenshots
@@ -151,15 +159,21 @@ vaultmesh/
 
 ## API reference
 
-All routes are mounted under `/api` except `/health`. Responses are the JSON shapes below directly (no wrapper); errors are always `{ "error": "..." }`. Checked against `server/src/routes/api.routes.ts` and `server/src/controllers/vault.controller.ts`.
+All routes are mounted under `/api` except the health checks. Responses are the JSON shapes below directly (no wrapper). Errors are `application/problem+json` ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457.html)) with `type`, `title`, `status`, `detail` and `instance` (the request id), and they still carry `"error"` with the same text as `detail`. Every response has an `X-Request-Id` header; send your own (letters, digits, `.`, `_`, `-`, up to 64 characters) to trace a call, or one is generated. Checked against `server/src/routes/api.routes.ts` and `server/src/controllers/vault.controller.ts`.
+
+Every route accepts only the body fields and query parameters listed below. Unknown ones are rejected with a 400, not ignored. JSON bodies are limited to 128 KiB (413 above that), and POSTs must be `application/json` (415 otherwise). Unseal and unseal reset, seal, key rotation, re-wrap, audit verification and secret reads have their own per-address limits, and every `/api` route has a general one; past a limit the answer is a 429 with a `Retry-After` header. See the environment variables above.
+
+GET a secret returns a strong `ETag` built from the stored record, never from the value. A DELETE may send `If-Match` with that tag (or `*`); if the secret changed since, it answers 412 and keeps the secret. `If-Match` is optional.
 
 | Method | Path | Body / query | Response data | Errors |
 |---|---|---|---|---|
+| GET | `/livez` | - | `{ status }`; no dependencies, always 200 while the process runs | - |
+| GET | `/readyz` | - | `{ status }` after a database check | 503 when the database does not answer or the server is shutting down |
 | GET | `/health` | - | `{ status, service }` | - |
 | GET | `/api/vault/status` | - | `VaultState` | - |
 | GET | `/api/vault/demo-shares` | - | `{ shares: string[] }` | - |
 | POST | `/api/vault/seal` | - | `{ message, state: VaultState }` | - |
-| POST | `/api/vault/unseal` | `{ share }` | `UnsealProgress` | 400 missing/invalid share, 409 share already submitted |
+| POST | `/api/vault/unseal` | `{ share }` | `UnsealProgress` | 400 missing/invalid share, 409 share already submitted, 429 rate limited |
 | POST | `/api/vault/unseal/reset` | - | `{ message }` | - |
 | GET | `/api/vault/keks` | - | `KekVersionInfo[]` | - |
 | POST | `/api/vault/keks/rotate` | - | `KekVersionInfo` | 503 sealed |
@@ -167,7 +181,7 @@ All routes are mounted under `/api` except `/health`. Responses are the JSON sha
 | GET | `/api/secrets` | - | `StoredSecret[]` | - |
 | POST | `/api/secrets` | `CreateSecretDto` | `StoredSecret` (201) | 400 invalid field, 409 path exists, 503 sealed |
 | GET | `/api/secrets/:path` | query `purpose?`, `approvalCode?` | `DecryptedSecret` with access decision | 403 approval required, 404 not found, 503 sealed |
-| DELETE | `/api/secrets/:path` | - | `{ message, path }` | 404 not found, 503 sealed |
+| DELETE | `/api/secrets/:path` | header `If-Match?` | `{ message, path }` | 404 not found, 412 `If-Match` does not match, 503 sealed |
 | GET | `/api/leases` | - | `SecretLease[]` | - |
 | POST | `/api/leases/:id/renew` | `{ incrementSeconds? }` | `SecretLease` | 400 invalid increment, 404 not found, 409 cannot renew, 503 sealed |
 | POST | `/api/leases/:id/revoke` | - | `SecretLease` | 404 not found, 409 cannot revoke, 503 sealed |
@@ -179,7 +193,8 @@ Shapes (`VaultState`, `StoredSecret`, `DecryptedSecret`, `SecretLease`, `KekVers
 ## Testing
 
 - **Vault core** (`server/test`): Shamir share validation and threshold reconstruction, envelope encryption round-trips, secret and lease and audit input validation, the audit hash chain and tamper detection, lease issue/renew/revoke/expiry limits, seal state across a restart, and the no-CORS/JSON-only/loopback hardening.
-- **API** (`server/test/api-errors.test.ts`, `api-validation.test.ts`): the JSON error shape, unknown routes returning a 404, malformed and oversized request bodies, and that error responses never leak internal detail.
+- **API** (`server/test`): `api-errors`, `api-validation`, `errors-and-limits` and `route-shapes` cover problem responses, unknown routes, malformed, oversized and wrongly typed bodies, unknown fields and parameterized SQL; `headers`, `rate-limits` and `concurrency` cover the response headers, CSP, limits, proxy trust and `If-Match`; `database` and `lifecycle` cover SQLite settings, schema upgrades, health checks and shutdown; `logging` checks that a request carrying a secret never reaches the logs.
+- **Authorization** (`server/test/authorization-matrix.test.ts`): one table runs every route with the vault sealed and unsealed and with made-up credentials, then the read policy (no approval, wrong code, right code) and lease states (active, revoked, expired, missing).
 - **Client** (`client/src/App.test.tsx`, React Testing Library): the unseal flow, secret inventory, read access review controls, inspect drawer, lease countdowns and actions, the audit ledger, and singular/plural count labels.
 - **Demo adapter** (`client/src/services/demoApi.test.ts`, `demoCrypto.test.ts`, `api.test.ts`): the in-browser vault against the same `VaultApi` interface as the real API, Web Crypto envelope encryption round-trips, and the real-vs-demo switch.
 - **Accessibility** (`client/src/App.a11y.test.tsx`, axe-core through vitest-axe): each of the five sections and the open secret drawer are checked against the WCAG 2 A and AA rules. jsdom cannot compute colors or layout, so color contrast is checked outside jsdom, from computed values in a real browser.
@@ -193,7 +208,7 @@ Run the unit and component suites with `npm test` (or `npm run test:server` / `n
 ```bash
 docker compose up --build
 ```
-Serves the built dashboard and API together at **http://localhost:4005**. Compose only publishes the port on `127.0.0.1` since the API has no authentication. The image runs as the unprivileged `node` user and stores the SQLite file in a named volume.
+Serves the built dashboard and API together at **http://localhost:4005**. Compose only publishes the port on `127.0.0.1` since the API has no authentication. The image runs as the unprivileged `node` user, stores the SQLite file in a named volume and checks `/livez` for its health. `docker stop` sends SIGTERM: the server fails `/readyz`, finishes in-flight requests, closes the database and exits, or exits after 10 seconds if connections do not drain.
 
 ### GitHub Pages
 `.github/workflows/pages.yml` runs `npm run build:pages` and publishes `client/dist-pages` on every push to `main`. The deploy step is skipped while the repository is private and starts working once it is made public.
@@ -203,14 +218,15 @@ Serves the built dashboard and API together at **http://localhost:4005**. Compos
 - There is no authentication on the API. Anyone who can reach it can read secrets, seal the vault, or rotate keys. It binds to `127.0.0.1` by default; do not expose it to the public internet as-is.
 - Custodian shares are exposed through a demo endpoint and the dashboard's "Load next sample share" button so the unseal flow is easy to try locally. A production system would distribute shares out of band and never expose them through an API.
 - Dynamic lease "credentials" are simulated placeholder values. Lease issuance, renewal limits and expiry are real; nothing mints actual cloud provider credentials.
-- Storage is a single SQLite file (WAL mode): it is not shared across multiple server instances, and the schema is created with `CREATE TABLE IF NOT EXISTS` rather than migrations.
+- Storage is a single SQLite file (WAL mode): it is not shared across multiple server instances. The schema is versioned with `PRAGMA user_version`; a database from a newer release is refused rather than modified.
+- Logs never contain secret values, shares, approval codes, request bodies, query strings or authorization headers. They record the request id, method, path, status and the event (unseal progress, seal, key rotation, denied reads).
+- The server sends HSTS, `nosniff`, a strict-origin referrer policy, a permissions policy denying camera, microphone and geolocation, `same-origin` opener and resource policies, and the same content security policy as the static demo. There is no CORS.
 - The GitHub Pages demo keeps its vault in the browser's localStorage: it is per-browser, not shared between visitors, and can be cleared at any time (private windows, storage limits, or the browser itself).
 - This has not had a security review. Treat it as a demonstration of envelope encryption, threshold unseal and audit-chain techniques, not as a production key management system.
 
 ## Roadmap
 
 - Role-based access controls around secret reads and key operations.
-- Migration tooling for database schema changes.
 - A real cloud provider integration behind the dynamic-lease interface, instead of simulated values.
 - Persistent approval requests with expiry and reviewer attribution.
 

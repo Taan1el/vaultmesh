@@ -6,6 +6,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-18
+
+### Added
+- `/livez` (no dependencies) and `/readyz` (checks the database, answers 503 once shutdown has begun) next to the existing `/health`.
+- On SIGTERM and SIGINT the server fails readiness, closes idle connections, waits for in-flight requests, closes the database and exits, or exits after 10 seconds. The container healthcheck now uses `/livez` and CI checks that `docker stop` ends with exit code 0.
+- Every response carries `X-Request-Id`. A valid incoming id is kept; otherwise one is generated.
+- JSON logs on stdout with pino (`LOG_LEVEL`), covering startup, shutdown, unseal progress and failures, seal, key rotation, denied reads and rejected requests. Bodies, query strings, headers, shares, approval codes and secret values are never logged.
+- Secret reads send a strong `ETag`, and `DELETE` honors an optional `If-Match` with 412 on a mismatch.
+- Per-address rate limits on unseal and unseal reset, on seal, key rotation, re-wrap, audit verification and secret reads, and on every API route, with a 429 and `Retry-After`. They are set with `VAULTMESH_RATE_LIMIT_*`; `VAULTMESH_TRUST_PROXY` takes a proxy hop count.
+- An authorization test table that runs every route with the vault sealed and unsealed and with made-up credentials, plus the read policy and lease states.
+- Form errors in the browser now appear as a "There is a problem" summary that takes focus, links to the field and prefixes the page title with "Error: ". The same text shows beside the field. This covers create and unlock vault, recovery, add secret, rotate passphrase, re-key, import, create secret and custodian share.
+- After the first successful save the workspace asks the browser to keep its storage and says whether it agreed.
+
+### Changed
+- Error responses are `application/problem+json` with `type`, `title`, `status`, `detail` and `instance`. The `error` field is unchanged. The dashboard reads either field and says how long to wait after a 429.
+- Every route allows only the body fields and query parameters it documents and answers 400 for others. Lease ids must be 1 to 64 letters, digits, `_` or `-`. Shares are limited to 256 characters.
+- JSON bodies are limited to 128 KiB.
+- The database sets `busy_timeout` and `synchronous=NORMAL` on every connection and is versioned with `PRAGMA user_version`. A database from a newer release is refused. A connection is closed if opening it fails.
+- Fonts and images are no longer inlined into the dashboard build, so the served page needs no `data:` source in its policy.
+- The Docker context leaves out tests, test output and database files.
+
+### Fixed
+- A full browser storage now says that the change was not saved, that the open vault and typed values are unchanged, and to export a backup and free space. The sample console says when it keeps changes in memory only.
+- After deleting a secret or the saved vault, focus moves to the list heading or the create form instead of the page body.
+
+### Security
+- Security headers on every response: strict transport security, `nosniff`, `strict-origin-when-cross-origin`, a permissions policy denying camera, microphone and geolocation, same-origin opener and resource policies, no `X-Powered-By`, and `Cache-Control: no-store` on API responses including errors. The served dashboard gets the same content security policy as the static demo, plus `object-src 'none'` and `frame-ancestors 'none'`.
+- The server answers unknown paths with a problem response instead of the framework's HTML page, and API responses no longer get Express's automatic weak ETags.
+
 ## [1.2.0] - 2026-12-12
 
 ### Added
